@@ -1,0 +1,28 @@
+# Build artifacts & compiled binaries
+build/
+*.obj
+*.pdb
+*.sys
+*.exe
+*.dll
+*.cat
+*.lib
+*.exp
+*.asm
+*.ilk
+*.log
+
+# Proprietary firmware & dumps (NEVER commit)
+*.mbn
+*.mdt
+*.b[0-9][0-9]
+*.so
+*.elf
+*.bin
+*.dmp
+*.png
+
+# Local IDE / OS junk
+.vs/
+*.user
+Thumbs.db

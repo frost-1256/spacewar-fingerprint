@@ -1,0 +1,56 @@
+; SPDX-License-Identifier: MIT
+; SpacewarFpBridge.inf - Stage 0 KMDF bridge for Nothing Phone (1) "spacewar" (SM7325)
+; Goodix GW9578 UDFPS (TLMM GPIO 2/34/61 + QcTrEE PassThrough/MemShare).
+; Strictly Demand-Start; zero boot-registry edits; never maps SPI14 (0xA98000) or GPIO 56-59.
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+DriverVer   = 12/29/2026,1.0.0.9
+CatalogFile = spacewarfpbridge.cat
+PnpLockdown = 1
+
+[SourceDisksNames]
+1 = %DiskName%
+
+[SourceDisksFiles]
+SpacewarFpBridge.sys = 1
+
+[DestinationDirs]
+SpacewarFpBridge.CopyFiles = 13
+
+[Manufacturer]
+%ProviderName% = SpacewarFpBridge, NTarm64.10.0...22000
+
+[SpacewarFpBridge.NTarm64.10.0...22000]
+%DeviceDesc% = SpacewarFpBridge_Device, ROOT\SPACEWARFPBRIDGE
+
+[SpacewarFpBridge_Device.NT]
+CopyFiles = SpacewarFpBridge.CopyFiles
+
+[SpacewarFpBridge.CopyFiles]
+SpacewarFpBridge.sys
+
+[SpacewarFpBridge_Device.NT.Services]
+AddService = SpacewarFpBridge, 0x00000002, SpacewarFpBridge.Service
+
+[SpacewarFpBridge.Service]
+DisplayName   = %ServiceName%
+ServiceType   = 1       ; SERVICE_KERNEL_DRIVER
+StartType     = 3       ; SERVICE_DEMAND_START
+ErrorControl  = 1       ; SERVICE_ERROR_NORMAL
+ServiceBinary = %13%\SpacewarFpBridge.sys
+
+[SpacewarFpBridge_Device.NT.Wdf]
+KmdfService = SpacewarFpBridge, SpacewarFpBridge.Wdf
+
+[SpacewarFpBridge.Wdf]
+KmdfLibraryVersion = 1.31
+
+[Strings]
+ProviderName = "spacewar-woa"
+DiskName     = "Nothing Phone (1) Fingerprint Bridge Install Disk"
+DeviceDesc   = "Nothing Phone (1) Fingerprint QSEE/GPIO Bridge"
+ServiceName  = "Nothing Phone (1) Fingerprint Bridge"

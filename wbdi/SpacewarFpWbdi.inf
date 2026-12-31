@@ -4,7 +4,7 @@ Signature   = "$Windows NT$"
 Class       = Biometric
 ClassGuid   = {53D29EF7-377C-4D14-864B-EB3A85769359}
 Provider    = %ProviderName%
-DriverVer   = 12/31/2026,1.0.0.4
+DriverVer   = 12/31/2026,1.0.0.5
 CatalogFile = spacewarfpwbdi.cat
 PnpLockdown = 1
 

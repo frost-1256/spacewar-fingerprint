@@ -1293,9 +1293,19 @@ static NTSTATUS EnsureTaInitializedLocked(DEVICE_CONTEXT* c, bool forceReinit) {
     }
     SPFP_TA_LOAD_IN load{};
     SPFP_TA_LOAD_OUT loaded{};
-    constexpr wchar_t path[] = L"\\??\\C:\\DriverData\\goodixfp64.mbn";
-    memcpy(load.nt_path, path, sizeof(path));
-    TRY_NT(TaLoadLocked(c, &load, &loaded));
+    constexpr wchar_t primaryPath[] = L"\\SystemRoot\\System32\\drivers\\Firmware\\GoodixFp\\goodixfp64.mbn";
+    constexpr wchar_t legacyPath[]  = L"\\??\\C:\\DriverData\\goodixfp64.mbn";
+    static_assert(sizeof(primaryPath) <= sizeof(load.nt_path), "primary TA path too long");
+    static_assert(sizeof(legacyPath) <= sizeof(load.nt_path), "legacy TA path too long");
+    memcpy(load.nt_path, primaryPath, sizeof(primaryPath));
+    NTSTATUS loadSt = TaLoadLocked(c, &load, &loaded);
+    if (loadSt == STATUS_OBJECT_NAME_NOT_FOUND || loadSt == STATUS_OBJECT_PATH_NOT_FOUND) {
+        load = {};
+        loaded = {};
+        memcpy(load.nt_path, legacyPath, sizeof(legacyPath));
+        loadSt = TaLoadLocked(c, &load, &loaded);
+    }
+    TRY_NT(loadSt);
     if (!loaded.app_id || loaded.reused_existing) return STATUS_DEVICE_NOT_READY;
     TRY_NT(EnsureFsListenersReadyLocked(c));
     struct Step { ULONG target, cmd, length, enable; };

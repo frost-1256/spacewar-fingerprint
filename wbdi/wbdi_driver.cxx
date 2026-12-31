@@ -1145,6 +1145,62 @@ static NTSTATUS TaSendLocked(
     return st;
 }
 
+// Goodix uses QUP1 SE6 through TZ. A missing provider is tolerated on
+// older installations. Never retain the file across a pending capture.
+class Qup1LeaseGuard {
+    static constexpr ULONG EPII2CSPB_LEASE_ACQUIRE =
+        CTL_CODE(FILE_DEVICE_UNKNOWN, 0x9a2, METHOD_BUFFERED, FILE_ANY_ACCESS);
+    static constexpr ULONG EPII2CSPB_LEASE_RELEASE =
+        CTL_CODE(FILE_DEVICE_UNKNOWN, 0x9a3, METHOD_BUFFERED, FILE_ANY_ACCESS);
+    HANDLE handle = nullptr;
+    PFILE_OBJECT file = nullptr;
+
+    NTSTATUS request(ULONG code) {
+        ULONG wrapper = 1;
+        KEVENT event;
+        KeInitializeEvent(&event, NotificationEvent, FALSE);
+        IO_STATUS_BLOCK io{};
+        auto target = IoGetRelatedDeviceObject(file);
+        auto irp = IoBuildDeviceIoControlRequest(code, target, &wrapper, sizeof(wrapper),
+                                                 nullptr, 0, TRUE, &event, &io);
+        if (!irp) return STATUS_INSUFFICIENT_RESOURCES;
+        IoGetNextIrpStackLocation(irp)->FileObject = file;
+        auto st = IoCallDriver(target, irp);
+        if (st != STATUS_PENDING) return st;
+        KeWaitForSingleObject(&event, Executive, KernelMode, FALSE, nullptr);
+        return io.Status;
+    }
+public:
+    Qup1LeaseGuard(const Qup1LeaseGuard&) = delete;
+    Qup1LeaseGuard& operator=(const Qup1LeaseGuard&) = delete;
+    Qup1LeaseGuard() {
+        if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+        UNICODE_STRING path = RTL_CONSTANT_STRING(L"\\Device\\EpiI2cSpbDiag");
+        OBJECT_ATTRIBUTES attr;
+        InitializeObjectAttributes(&attr, &path, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, nullptr, nullptr);
+        IO_STATUS_BLOCK io{};
+        HANDLE opened = nullptr;
+        if (!NT_SUCCESS(ZwCreateFile(&opened, GENERIC_READ | GENERIC_WRITE, &attr, &io,
+                nullptr, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                FILE_OPEN, FILE_NON_DIRECTORY_FILE, nullptr, 0))) return;
+        if (NT_SUCCESS(ObReferenceObjectByHandle(opened, 0, *IoFileObjectType, KernelMode,
+                                                reinterpret_cast<PVOID*>(&file), nullptr))) {
+            if (NT_SUCCESS(request(EPII2CSPB_LEASE_ACQUIRE))) {
+                handle = opened;
+                return;
+            }
+            ObDereferenceObject(file);
+        }
+        ZwClose(opened);
+    }
+    ~Qup1LeaseGuard() {
+        if (!handle) return;
+        (void)request(EPII2CSPB_LEASE_RELEASE);
+        ObDereferenceObject(file);
+        ZwClose(handle);
+    }
+};
+
 static NTSTATUS EvtDeviceReleaseHardware(
     _In_ WDFDEVICE    Device,
     _In_ WDFCMRESLIST ResourcesTranslated)
@@ -1155,6 +1211,7 @@ static NTSTATUS EvtDeviceReleaseHardware(
     WdfWaitLockAcquire(ctx->OpLock, nullptr);
 
     if (ctx->OwnsCachedApp && ctx->CachedAppId != 0U && ctx->PassThroughOpen) {
+        Qup1LeaseGuard lease;
         SPFP_TA_UNLOAD_OUT uout{};
         (void)TaUnloadLocked(ctx, ctx->CachedAppId, 0U, &uout);
     }
@@ -1266,6 +1323,7 @@ static NTSTATUS EnsureTaInitializedLocked(DEVICE_CONTEXT* c, bool forceReinit) {
 }
 
 static NTSTATUS Vendor(DEVICE_CONTEXT* c, ULONG code, SPFP_WBF_FINGER_IN in, void* buffer) {
+    Qup1LeaseGuard lease;
     NTSTATUS st = EnsureTaInitializedLocked(c,false);
     if (code == IOCTL_SPFP_WBF_ENUMERATE) {
         auto& out = *static_cast<SPFP_WBF_ENUM_OUT*>(buffer);
@@ -1449,7 +1507,10 @@ static void Trigger(DEVICE_CONTEXT* c, ULONG seq, SPFP_FOD_TRIGGER_OUT& out) {
     out.feedback = SPFP_FOD_FB_RETRY;
     out.completed_capture = 1;
     NTSTATUS st = WdfRequestRetrieveOutputBuffer(r,CaptureBytes,&data,nullptr);
-    if (NT_SUCCESS(st)) st = Sample(c,static_cast<WINBIO_CAPTURE_DATA*>(data),out);
+    if (NT_SUCCESS(st)) {
+        Qup1LeaseGuard lease;
+        st = Sample(c,static_cast<WINBIO_CAPTURE_DATA*>(data),out);
+    }
     out.ntstatus = st;
     {
         Guard guard(StateLock);
@@ -1541,7 +1602,10 @@ static NTSTATUS Dispatch(DEVICE_CONTEXT* c,WDFREQUEST r,size_t n,ULONG code,size
         TRY_NT(WdfRequestRetrieveInputBuffer(r,sizeof(WINBIO_CAPTURE_PARAMETERS),&input,nullptr));
         auto purpose = static_cast<WINBIO_CAPTURE_PARAMETERS*>(input)->Purpose;
         Guard guard(OpLock);
-        TRY_NT(EnsureTaInitializedLocked(c,false));
+        if (!c->TaInitialized) {
+            Qup1LeaseGuard lease;
+            TRY_NT(EnsureTaInitializedLocked(c,false));
+        }
         return Arm(c,r,purpose);
     }
     memset(buf,0,need);
@@ -1567,6 +1631,7 @@ static NTSTATUS Dispatch(DEVICE_CONTEXT* c,WDFREQUEST r,size_t n,ULONG code,size
     }
     Guard guard(OpLock);
     if (code == IOCTL_BIOMETRIC_RESET) CancelCapture(c);
+    Qup1LeaseGuard lease;
     NTSTATUS st = EnsureTaInitializedLocked(c,false);
     if (code == IOCTL_BIOMETRIC_RESET) {
         if (NT_SUCCESS(st)) st = Send(c,GF_TARGET_BIO,GF_CMD_BIO_CANCEL,28);
@@ -1599,6 +1664,10 @@ static NTSTATUS LeaveD0(WDFDEVICE device,WDF_POWER_DEVICE_STATE) {
     Guard guard(OpLock);
     auto c = GetDeviceContext(device);
     CancelCapture(c);
+    if (c->TlmmMapped) {
+        (void)DriveAllowedOutputPin(c, SPFP_GPIO_RESET, FALSE);
+        (void)DriveAllowedOutputPin(c, SPFP_GPIO_POWER, FALSE);
+    }
     c->BaseReady = c->TaInitialized = FALSE;
     return STATUS_SUCCESS;
 }
